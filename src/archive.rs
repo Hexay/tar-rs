@@ -585,7 +585,7 @@ impl<'a> EntriesFields<'a> {
             let mut buf = [0u8; 4096 * 8];
             while amt > 0 {
                 let n = cmp::min(amt, buf.len() as u64);
-                let n = (&self.archive.inner).read(&mut buf[..n as usize])?;
+                let n = read_retrying(&mut &self.archive.inner, &mut buf[..n as usize])?;
                 if n == 0 {
                     return Err(other("unexpected EOF during skip"));
                 }
@@ -634,6 +634,16 @@ impl<R: ?Sized + Seek> Seek for &ArchiveInner<R> {
     }
 }
 
+/// Read once, retrying if the call is interrupted, as `Read::read_exact` does.
+fn read_retrying<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    loop {
+        match r.read(buf) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
 /// Try to fill the buffer from the reader.
 ///
 /// If the reader reaches its end before filling the buffer at all, returns `false`.
@@ -641,7 +651,7 @@ impl<R: ?Sized + Seek> Seek for &ArchiveInner<R> {
 fn try_read_all<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Result<bool> {
     let mut read = 0;
     while read < buf.len() {
-        match r.read(&mut buf[read..])? {
+        match read_retrying(r, &mut buf[read..])? {
             0 => {
                 if read == 0 {
                     return Ok(false);

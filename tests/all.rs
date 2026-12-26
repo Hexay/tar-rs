@@ -2289,3 +2289,51 @@ fn signed_checksum_accepted() {
         assert_eq!(res.is_ok(), ok, "cksum {cksum}");
     }
 }
+
+/// Returns at most 100 bytes per call, and `Interrupted` for every other call.
+struct InterruptedReader<R> {
+    inner: R,
+    interrupt: bool,
+}
+
+impl<R: Read> Read for InterruptedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.interrupt = !self.interrupt;
+        if self.interrupt {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let len = buf.len().min(100);
+        self.inner.read(&mut buf[..len])
+    }
+}
+
+#[test]
+fn interrupted_reads_are_retried() {
+    let long_name = "long/".repeat(40) + "name";
+    let files = [("a", vec![1; 1000]), (long_name.as_str(), vec![2; 5000])];
+    let mut builder = Builder::new(Vec::new());
+    for (name, data) in &files {
+        let mut header = Header::new_gnu();
+        header.set_size(data.len() as u64);
+        builder.append_data(&mut header, name, &data[..]).unwrap();
+    }
+    let bytes = builder.into_inner().unwrap();
+
+    for read_data in [true, false] {
+        let mut archive = Archive::new(InterruptedReader {
+            inner: &bytes[..],
+            interrupt: false,
+        });
+        let mut entries = archive.entries().unwrap();
+        for (name, expected) in &files {
+            let mut entry = entries.next().unwrap().unwrap();
+            assert_eq!(&*entry.path_bytes(), name.as_bytes());
+            if read_data {
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data).unwrap();
+                assert_eq!(&data, expected);
+            }
+        }
+        assert!(entries.next().is_none());
+    }
+}
